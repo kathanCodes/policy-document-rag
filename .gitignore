@@ -1,0 +1,17 @@
+# Environments
+.env
+venv/
+env/
+.conda/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Mac/OS system files (just in case)
+.DS_Store
+
+# Vector Database (Don't upload large local databases)
+faiss_index/
+*.faiss
+*.pkl
