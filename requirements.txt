@@ -1,7 +1,6 @@
 # Core RAG dependencies
 langchain==0.3.7
 langchain-community==0.3.7
-langchain-google-genai==2.0.5
 
 # Document processing
 pypdf==4.3.1
@@ -13,8 +12,8 @@ sentence-transformers==3.3.1
 faiss-cpu==1.9.0
 numpy==1.26.4
 
-# LLM - Google Gemini
-google-generativeai==0.8.3
+# LLM - Groq
+groq
 
 # Utilities
 python-dotenv==1.0.1

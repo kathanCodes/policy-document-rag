@@ -4,23 +4,22 @@ document_processor.py — Document Loading & Chunking
 WHAT THIS FILE DOES:
   1. Loads policy documents (PDF, DOCX, TXT) from disk
   2. Cleans the raw text (removes junk characters, normalizes whitespace)
-  3. Splits the text into overlapping chunks suitable for embedding
+  3. Splits the text into semantic chunks (keeps sentences & paragraphs together)
 
-WHY CHUNKING?
-  LLMs have a context window limit. A 200-page policy PDF might be 600,000
-  characters — far too large to send at once. We split it into ~1200-char
-  pieces and only send the relevant 5-6 pieces per query.
-
-WHY OVERLAP?
-  If a key sentence sits right at a chunk boundary, it would be split in half.
-  By repeating 200 chars from the previous chunk, we ensure no information
-  is lost at boundaries.
+WHY SEMANTIC CHUNKING?
+  Hardcoded chunking slices text blindly (e.g. cutting a word or sentence in half).
+  Semantic chunking recursively looks for structural boundaries (paragraphs -> 
+  sentences -> words) so that complete thoughts stay intact, giving the LLM 
+  much better context.
 """
 
 import re
 import logging
 from pathlib import Path
 from typing import List, Dict, Any
+
+# NEW: Import LangChain's semantic splitter
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from config import CHUNK_SIZE, CHUNK_OVERLAP
 
@@ -53,23 +52,16 @@ def clean_text(text: str) -> str:
       - Weird unicode characters from bad OCR
       - Excessive whitespace
     """
-    # Replace non-breaking spaces and other weird unicode spaces
     text = text.replace("\xa0", " ").replace("\u200b", "")
-
-    # Collapse 3+ consecutive newlines into 2 (paragraph break)
     text = re.sub(r"\n{3,}", "\n\n", text)
-
-    # Collapse multiple spaces into one
     text = re.sub(r"[ \t]{2,}", " ", text)
-
-    # Remove lines that are just page numbers (e.g. "— 42 —" or just "42")
     text = re.sub(r"^\s*[-–—]?\s*\d+\s*[-–—]?\s*$", "", text, flags=re.MULTILINE)
 
     return text.strip()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Chunker: splits text into overlapping pieces
+# Chunker: splits text semantically
 # ─────────────────────────────────────────────────────────────────────────────
 def split_into_chunks(
     text: str,
@@ -78,44 +70,55 @@ def split_into_chunks(
     chunk_overlap: int = CHUNK_OVERLAP,
 ) -> List[DocumentChunk]:
     """
-    Split `text` into overlapping chunks.
-
-    Algorithm:
-      - Walk through text in steps of (chunk_size - chunk_overlap)
-      - Each chunk starts `step` characters after the previous one
-      - Each chunk is `chunk_size` characters long
-      - The `chunk_overlap` chars at the end of chunk N = start of chunk N+1
-
-    Example with chunk_size=10, overlap=3, text="ABCDEFGHIJKLMNOP":
-      Chunk 0: ABCDEFGHIJ  (0 → 10)
-      Chunk 1: HIJKLMNOP   (7 → 17)   ← "HIJ" overlaps with chunk 0
+    Split `text` into semantic chunks using LangChain's Recursive splitter.
+    
+    This replaces the hardcoded slice method. It respects semantic boundaries
+    by prioritizing paragraph breaks, then sentence breaks, then word breaks.
     """
+    # Initialize the smart semantic chunker
+    text_splitter = RecursiveCharacterTextSplitter(
+        chunk_size=chunk_size,
+        chunk_overlap=chunk_overlap,
+        length_function=len,
+        is_separator_regex=False,
+        # These separators define the semantic boundaries (Paragraph -> Sentence -> Word)
+        separators=["\n\n", "\n", ". ", "? ", "! ", " ", ""]
+    )
+
+    # Let LangChain do the heavy lifting of semantic splitting
+    raw_chunks = text_splitter.split_text(text)
+
     chunks = []
-    step = chunk_size - chunk_overlap  # how far we advance each iteration
-    chunk_index = 0
+    current_search_start = 0
 
-    for start in range(0, len(text), step):
-        end = start + chunk_size
-        chunk_text = text[start:end].strip()
-
-        # Skip tiny chunks (e.g., the last few words of a document)
-        if len(chunk_text) < 50:
+    for chunk_index, chunk_text in enumerate(raw_chunks):
+        clean_chunk = chunk_text.strip()
+        
+        # Skip tiny garbage chunks
+        if len(clean_chunk) < 50:
             continue
+
+        # Try to find the exact start character index for metadata
+        try:
+            start_char = text.index(clean_chunk, current_search_start)
+            # Advance search pointer to avoid finding earlier duplicate strings
+            current_search_start = start_char + len(clean_chunk) // 2
+        except ValueError:
+            start_char = -1
 
         chunks.append(
             DocumentChunk(
-                text=chunk_text,
+                text=clean_chunk,
                 metadata={
                     "source": source_name,
                     "chunk_index": chunk_index,
-                    "start_char": start,
-                    "end_char": min(end, len(text)),
+                    "start_char": start_char,
+                    "end_char": start_char + len(clean_chunk) if start_char != -1 else -1,
                 },
             )
         )
-        chunk_index += 1
 
-    logger.info(f"Split '{source_name}' into {len(chunks)} chunks")
+    logger.info(f"Split '{source_name}' into {len(chunks)} semantic chunks")
     return chunks
 
 
@@ -172,8 +175,6 @@ def process_document(file_path: str) -> List[DocumentChunk]:
     """
     Full pipeline for a single document:
       load → clean → chunk → return list of DocumentChunk
-
-    Supports: .pdf, .docx, .txt
     """
     path = Path(file_path)
     if not path.exists():
