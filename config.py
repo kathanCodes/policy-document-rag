@@ -11,7 +11,12 @@ load_dotenv()
 # ─────────────────────────────────────────────
 # 🔑  API Keys (Switched to Groq)
 # ─────────────────────────────────────────────
+# 1. First try regular environment variables (for local development)
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+
+# 2. If empty, try Streamlit Secrets (for Streamlit Cloud deployment)
+if not GROQ_API_KEY and "GROQ_API_KEY" in st.secrets:
+    GROQ_API_KEY = st.secrets["GROQ_API_KEY"]
 
 # ─────────────────────────────────────────────
 # 🤖  LLM Settings (Groq / Llama 3)
